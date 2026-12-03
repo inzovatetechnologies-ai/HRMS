@@ -36,6 +36,7 @@ import {
   Mic,
   Sparkles,
   Crown,
+  Mail,
 } from "lucide-react";
 import FloatingVoiceCopilot from "./FloatingVoiceCopilot";
 import VoiceCopilotModal from "./VoiceCopilotModal";
@@ -231,6 +232,7 @@ export default function AppLayout({ children }: AppLayoutProps) {
 
   const isSuperAdminUser = user?.role === "SUPER_ADMIN";
   const isHRUser = user?.role === "HR_MANAGER" || isSuperAdminUser;
+  const canDispatchOfferLetters = ["SUPER_ADMIN", "ADMIN", "HR_MANAGER"].includes(user?.role || "");
   const isEmployeeUser = user?.role === "EMPLOYEE";
   const isInternUser = user?.role === "INTERN";
 
@@ -269,6 +271,12 @@ export default function AppLayout({ children }: AppLayoutProps) {
         { label: "Fee Ledger", href: "/internship/finance" },
       ],
     },
+    {
+      moduleKey: "offer-letters",
+      label: "Offer Letters",
+      href: "/offer-letters",
+      icon: Mail,
+    },
     { moduleKey: "tasks", label: "Workspace", href: "/tasks", icon: LayoutGrid, hasSubmenu: true },
     { moduleKey: "reports", label: "Reports", href: "/reports", icon: TrendingUp, hasSubmenu: true },
     {
@@ -288,6 +296,9 @@ export default function AppLayout({ children }: AppLayoutProps) {
 
   // Dynamic Filtering based on Permissions and Role
   const navItems = allNavItems.filter((item) => {
+    if (item.moduleKey === "offer-letters") {
+      return canDispatchOfferLetters;
+    }
     if (isSuperAdminUser) return true; // Super Admin has access to everything
     if (userPermittedModules.length > 0) {
       return userPermittedModules.includes(item.moduleKey);
@@ -313,6 +324,9 @@ export default function AppLayout({ children }: AppLayoutProps) {
     { label: "Recruitment ATS", href: "/recruitment", icon: Briefcase },
     { label: "Salary Payslips", href: "/payroll/payslips", icon: FileText },
     { label: "Certificates & Training", href: "/certificates", icon: ShieldCheck },
+    ...(canDispatchOfferLetters
+      ? [{ label: "Offer Letter Dispatch", href: "/offer-letters", icon: Mail }]
+      : []),
   ];
 
   const searchResults = searchableLinks.filter((item) =>
@@ -373,6 +387,11 @@ export default function AppLayout({ children }: AppLayoutProps) {
 
     // Strict Rule: ONLY Super Admin can access /settings or /settings/permissions!
     if (cleanPath.startsWith("/settings")) return true;
+
+    // Strict Rule: ONLY Founder, Managing Director (SUPER_ADMIN/ADMIN), and HR Manager can access /offer-letters!
+    if (cleanPath.startsWith("/offer-letters")) {
+      return !["SUPER_ADMIN", "ADMIN", "HR_MANAGER"].includes(role);
+    }
 
     // HR Access Rules
     if (role === "HR_MANAGER") {

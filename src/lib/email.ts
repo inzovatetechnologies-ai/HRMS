@@ -6,10 +6,21 @@ import { prisma } from "@/lib/db";
  * Enterprise Transactional Email Templates & Delivery Pipeline
  */
 
+export interface EmailAttachment {
+  filename: string;
+  content: Buffer | string;
+  contentType?: string;
+  cid?: string;
+}
+
 export interface EmailPayload {
   to: string;
+  cc?: string | string[];
+  bcc?: string | string[];
+  replyTo?: string;
   subject: string;
   html: string;
+  attachments?: EmailAttachment[];
   metadata?: Record<string, any>;
 }
 
@@ -75,8 +86,14 @@ export async function sendEmail(payload: EmailPayload): Promise<EmailResult> {
     const info = await transporter.sendMail({
       from: smtpFrom,
       to: payload.to,
+      ...(payload.cc ? { cc: payload.cc } : {}),
+      ...(payload.bcc ? { bcc: payload.bcc } : {}),
+      ...(payload.replyTo ? { replyTo: payload.replyTo } : {}),
       subject: payload.subject,
       html: payload.html,
+      ...(payload.attachments && payload.attachments.length > 0
+        ? { attachments: payload.attachments }
+        : {}),
     });
 
     console.log(`[INZOVATE EMAIL DELIVERED] MessageId: ${info.messageId} to ${payload.to}`);

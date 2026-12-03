@@ -1,0 +1,429 @@
+import { PDFParse } from "pdf-parse";
+
+export const OFFER_LETTER_ALLOWED_ROLES = ["SUPER_ADMIN", "ADMIN", "HR_MANAGER"];
+
+export function canAccessOfferLetters(role?: string | null): boolean {
+  if (!role) return false;
+  return OFFER_LETTER_ALLOWED_ROLES.includes(role.toUpperCase());
+}
+
+export interface OfferAnalysis {
+  candidateName: string;
+  email: string;
+  role: string;
+  department: string;
+  joiningDate: string;
+  compensation: string;
+  offerType: "FULL_TIME" | "INTERNSHIP" | "EXECUTIVE";
+  highlights: string[];
+  rawTextPreview: string;
+}
+
+export interface ResumeAnalysis {
+  candidateName: string;
+  email: string;
+  allEmails: string[];
+  phone: string;
+  rawTextPreview: string;
+}
+
+/**
+ * Extract plain text from an uploaded PDF (or TXT) buffer.
+ */
+export async function extractTextFromBuffer(buffer: Buffer, fileName: string): Promise<string> {
+  const lower = (fileName || "").toLowerCase();
+  if (lower.endsWith(".txt")) {
+    return buffer.toString("utf8");
+  }
+
+  const parser = new PDFParse({ data: buffer });
+  try {
+    const result = await parser.getText();
+    return (result?.text || "").replace(/\r\n/g, "\n").trim();
+  } finally {
+    await parser.destroy().catch(() => {});
+  }
+}
+
+function cleanField(val?: string | null): string {
+  if (!val) return "";
+  return val
+    .replace(/^[\s:–—-]+/, "")
+    .replace(/[\s,.;]+$/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function extractEmails(text: string): string[] {
+  const matches = text.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) || [];
+  const unique = Array.from(new Set(matches.map((e) => e.toLowerCase())));
+  // Prioritize personal/candidate emails over company domain emails
+  return unique.filter((e) => !e.endsWith("@inzovate-technologies.com"));
+}
+
+/**
+ * Analyze an Offer Letter PDF's text to extract candidate details and offer terms.
+ */
+export function analyzeOfferLetterText(text: string): OfferAnalysis {
+  const normalized = text.replace(/\r\n/g, "\n").replace(/\u00a0/g, " ");
+  const lines = normalized
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !/^--\s*\d+\s+of\s+\d+\s*--$/i.test(l));
+
+  // 1. Email
+  const candidateEmails = extractEmails(normalized);
+  const email = candidateEmails[0] || "";
+
+  // 2. Candidate Name
+  let candidateName = "";
+  const namePatterns = [
+    /(?:Dear|Hello|Hi)\s+(?:Mr\.?|Ms\.?|Mrs\.?|Dr\.?)?\s*([A-Z][a-zA-Z.\s]{1,45}?)(?:,|\n|$)/m,
+    /(?:Candidate\s*Name|Name\s*of\s*(?:the\s*)?Candidate|Employee\s*Name|Intern\s*Name|To)\s*[:\-–]\s*([A-Z][a-zA-Z.\s]{1,45})/i,
+    /Offer\s*Letter\s*(?:for|to)\s+([A-Z][a-zA-Z.\s]{1,45})/i,
+  ];
+  for (const rx of namePatterns) {
+    const m = normalized.match(rx);
+    if (m && m[1]) {
+      const cleaned = cleanField(m[1]);
+      if (cleaned.length >= 2 && !/inzovate|technologies|offer|letter|date/i.test(cleaned)) {
+        candidateName = cleaned;
+        break;
+      }
+    }
+  }
+
+  // 3. Role / Designation
+  let role = "";
+  const rolePatterns = [
+    /(?:Position|Designation|Job\s*Title|Role|Offered\s*Role)\s*[:\-–]\s*([^\n,;.]{2,65})/i,
+    /(?:position\s+of|role\s+of|designated\s+as|appointed\s+as|selected\s+as)\s+(?:a|an)?\s*([A-Z][a-zA-Z0-9\s\/&\-]{2,55}?)(?:\s+(?:at|in|with|effective|from|starting)|[.,\n]|$)/i,
+    /([A-Z][a-zA-Z\s\/&-]{2,45}\s+(?:Intern|Engineer|Developer|Designer|Analyst|Manager|Executive|Lead|Architect))/,
+  ];
+  for (const rx of rolePatterns) {
+    const m = normalized.match(rx);
+    if (m && m[1]) {
+      const cleaned = cleanField(m[1]);
+      if (cleaned.length >= 3 && cleaned.length <= 65) {
+        role = cleaned;
+        break;
+      }
+    }
+  }
+
+  // 4. Department
+  let department = "";
+  const deptMatch = normalized.match(/(?:Department|Division|Team)\s*[:\-–]\s*([^\n,;.]{2,50})/i);
+  if (deptMatch && deptMatch[1]) {
+    department = cleanField(deptMatch[1]);
+  }
+
+  // 5. Joining Date
+  let joiningDate = "";
+  const datePatterns = [
+    /(?:Date\s*of\s*Joining|Joining\s*Date|Start\s*Date|Commencement\s*Date|Effective\s*(?:Date|From))\s*[:\-–]?\s*([A-Za-z0-9,\s\-\/]{4,30})/i,
+    /(?:join\s+(?:us\s+)?on|commencing\s+(?:from|on)|starting\s+(?:from|on))\s+([A-Za-z0-9,\s\-\/]{4,28})/i,
+  ];
+  for (const rx of datePatterns) {
+    const m = normalized.match(rx);
+    if (m && m[1]) {
+      const cleaned = cleanField(m[1].split("\n")[0]);
+      if (cleaned.length >= 4 && cleaned.length <= 30) {
+        joiningDate = cleaned;
+        break;
+      }
+    }
+  }
+
+  // 6. Compensation / CTC / Stipend
+  let compensation = "";
+  const compPatterns = [
+    /(?:Annual\s*CTC|Total\s*CTC|CTC|Salary|Package|Stipend|Compensation|Remuneration|Pay)\s*[:\-–]\s*([^\n.;]{2,55})/i,
+    /((?:Rs\.?|INR|₹)\s*[\d,]+(?:\.\d+)?(?:\s*(?:\/\-|per\s*month|per\s*annum|LPA|p\.a\.|p\.m\.|monthly|annually))?)/i,
+  ];
+  for (const rx of compPatterns) {
+    const m = normalized.match(rx);
+    if (m && m[1]) {
+      const cleaned = cleanField(m[1]);
+      if (cleaned.length >= 2) {
+        compensation = cleaned;
+        break;
+      }
+    }
+  }
+
+  // 7. Offer Type detection
+  const lower = normalized.toLowerCase();
+  let offerType: OfferAnalysis["offerType"] = "FULL_TIME";
+  if (/\b(intern|internship|stipend|trainee)\b/i.test(lower)) {
+    offerType = "INTERNSHIP";
+  } else if (/\b(director|vp|vice president|chief|head of|cxo|cmo|cto|ceo)\b/i.test(lower)) {
+    offerType = "EXECUTIVE";
+  }
+
+  // 8. Highlights
+  const highlights: string[] = [];
+  if (role) highlights.push(`Role: ${role}`);
+  if (department) highlights.push(`Department: ${department}`);
+  if (joiningDate) highlights.push(`Joining Date: ${joiningDate}`);
+  if (compensation) highlights.push(`Compensation: ${compensation}`);
+  if (highlights.length === 0) {
+    highlights.push(...lines.slice(0, 4));
+  }
+
+  return {
+    candidateName,
+    email,
+    role,
+    department,
+    joiningDate,
+    compensation,
+    offerType,
+    highlights,
+    rawTextPreview: lines.join("\n").slice(0, 1500),
+  };
+}
+
+/**
+ * Analyze an uploaded Resume PDF to extract candidate email, name, and phone.
+ */
+export function analyzeResumeText(text: string): ResumeAnalysis {
+  const normalized = text.replace(/\r\n/g, "\n").replace(/\u00a0/g, " ");
+  const lines = normalized
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !/^--\s*\d+\s+of\s+\d+\s*--$/i.test(l));
+
+  const allEmails = extractEmails(normalized);
+  const email = allEmails[0] || "";
+
+  let phone = "";
+  const phoneMatch = normalized.match(/(?:\+?\d{1,3}[\s\-]?)?(?:\(?\d{3,5}\)?[\s\-]?)?\d{5}[\s\-]?\d{5}/);
+  if (phoneMatch) {
+    phone = phoneMatch[0].trim();
+  }
+
+  let candidateName = "";
+  const explicitName = normalized.match(/(?:Name|Candidate)\s*[:\-–]\s*([A-Z][a-zA-Z.\s]{1,45})/i);
+  if (explicitName && explicitName[1]) {
+    candidateName = cleanField(explicitName[1]);
+  } else {
+    // Usually the first prominent short line in a resume is the candidate's name
+    for (const line of lines.slice(0, 5)) {
+      if (
+        line.length >= 3 &&
+        line.length <= 42 &&
+        !line.includes("@") &&
+        !/resume|curriculum|vitae|cv|profile|summary|contact|phone|address/i.test(line) &&
+        /^[A-Za-z.\s]+$/.test(line)
+      ) {
+        candidateName = cleanField(line);
+        break;
+      }
+    }
+  }
+
+  return {
+    candidateName,
+    email,
+    allEmails,
+    phone,
+    rawTextPreview: lines.join("\n").slice(0, 1200),
+  };
+}
+
+/**
+ * Generate a formatted greeting subject & body tailored to the Offer Letter PDF content.
+ */
+export function generateOfferGreetingDraft(params: {
+  candidateName?: string;
+  role?: string;
+  department?: string;
+  joiningDate?: string;
+  compensation?: string;
+  offerType?: "FULL_TIME" | "INTERNSHIP" | "EXECUTIVE";
+  senderName?: string;
+  senderDesignation?: string;
+}): { subject: string; greetingBody: string } {
+  const name = params.candidateName?.trim() || "Candidate";
+  const role = params.role?.trim() || (params.offerType === "INTERNSHIP" ? "Intern" : "Team Member");
+  const isIntern = params.offerType === "INTERNSHIP";
+  const isExec = params.offerType === "EXECUTIVE";
+
+  const subject = isIntern
+    ? `Official Internship Offer Letter – ${role} | INZOVATE TECHNOLOGIES PRIVATE LIMITED`
+    : `Official Offer of Employment – ${role} | INZOVATE TECHNOLOGIES PRIVATE LIMITED`;
+
+  const detailLines: string[] = [];
+  if (params.role?.trim()) detailLines.push(`• Position / Role: ${params.role.trim()}`);
+  if (params.department?.trim()) detailLines.push(`• Department: ${params.department.trim()}`);
+  if (params.joiningDate?.trim()) detailLines.push(`• Expected Joining Date: ${params.joiningDate.trim()}`);
+  if (params.compensation?.trim()) {
+    detailLines.push(`• ${isIntern ? "Stipend / Terms" : "Compensation"}: ${params.compensation.trim()}`);
+  }
+
+  const summaryBlock =
+    detailLines.length > 0
+      ? `\nKey Highlights from Your Offer Letter:\n${detailLines.join("\n")}\n`
+      : "";
+
+  const openingLine = isIntern
+    ? `Congratulations! Following our evaluation and discussions, we are delighted to extend an official Internship Offer to you for the role of ${role} at INZOVATE TECHNOLOGIES PRIVATE LIMITED.`
+    : isExec
+    ? `We are pleased and honored to extend an official Offer of Appointment for the leadership role of ${role} at INZOVATE TECHNOLOGIES PRIVATE LIMITED.`
+    : `Congratulations! Following our recent interviews and discussions, we are thrilled to extend an official Offer of Employment to you for the position of ${role} at INZOVATE TECHNOLOGIES PRIVATE LIMITED.`;
+
+  const signOffName = params.senderName?.trim() || "HR & Talent Acquisition Team";
+  const signOffRole = params.senderDesignation?.trim() || "INZOVATE TECHNOLOGIES PRIVATE LIMITED";
+
+  const greetingBody = `Dear ${name},
+
+Warm greetings from INZOVATE TECHNOLOGIES PRIVATE LIMITED!
+
+${openingLine}
+${summaryBlock}
+Please find your official Offer Letter attached as a PDF document to this email. Kindly review all terms, policies, and onboarding details outlined in the attached document carefully.
+
+To confirm your acceptance, please reply to this email with a signed copy of the Offer Letter or your formal acceptance confirmation at your earliest convenience. Should you have any questions regarding your role or onboarding schedule, feel free to reach out to us directly.
+
+We look forward to welcoming you to Inzovate Technologies and building impactful innovations together!
+
+Warm regards,
+${signOffName}
+${signOffRole}
+INZOVATE TECHNOLOGIES PRIVATE LIMITED`;
+
+  return { subject, greetingBody };
+}
+
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+/**
+ * Build the complete enterprise HTML email wrapping the customized greeting & company logo.
+ */
+export function buildOfferLetterEmailHtml(params: {
+  greetingBody: string;
+  logoSrc: string; // "cid:inzovate-logo" for SMTP or "/logo.png" for browser preview
+  includeLogo?: boolean;
+  offerFileName?: string;
+  role?: string;
+  joiningDate?: string;
+  compensation?: string;
+}): string {
+  const includeLogo = params.includeLogo !== false;
+  const paragraphs = params.greetingBody
+    .split(/\n{2,}/)
+    .map((block) => block.trim())
+    .filter(Boolean)
+    .map(
+      (block) =>
+        `<p style="margin: 0 0 14px 0; color: #1e293b; font-size: 14.5px; line-height: 1.7;">${escapeHtml(
+          block
+        ).replace(/\n/g, "<br/>")}</p>`
+    )
+    .join("");
+
+  const hasMetaCard = Boolean(params.role?.trim() || params.joiningDate?.trim() || params.compensation?.trim());
+  const metaRows = [
+    params.role?.trim()
+      ? `<tr><td style="padding: 6px 10px; color: #64748b; font-size: 12.5px; font-weight: 600;">Position</td><td style="padding: 6px 10px; color: #0f172a; font-size: 13px; font-weight: 700;">${escapeHtml(
+          params.role.trim()
+        )}</td></tr>`
+      : "",
+    params.joiningDate?.trim()
+      ? `<tr><td style="padding: 6px 10px; color: #64748b; font-size: 12.5px; font-weight: 600;">Joining Date</td><td style="padding: 6px 10px; color: #0f172a; font-size: 13px; font-weight: 700;">${escapeHtml(
+          params.joiningDate.trim()
+        )}</td></tr>`
+      : "",
+    params.compensation?.trim()
+      ? `<tr><td style="padding: 6px 10px; color: #64748b; font-size: 12.5px; font-weight: 600;">Compensation</td><td style="padding: 6px 10px; color: #059669; font-size: 13px; font-weight: 700;">${escapeHtml(
+          params.compensation.trim()
+        )}</td></tr>`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("");
+
+  return `
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+</head>
+<body style="margin: 0; padding: 24px 12px; background-color: #f1f5f9; font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+  <div style="max-width: 640px; margin: 0 auto; background-color: #ffffff; border-radius: 14px; overflow: hidden; border: 1px solid #e2e8f0; box-shadow: 0 10px 28px rgba(15, 23, 42, 0.08);">
+    <!-- Brand Header -->
+    <div style="background: linear-gradient(135deg, #071A38 0%, #0F2D5C 60%, #1769FF 100%); padding: 24px 28px; color: #ffffff;">
+      <table width="100%" cellpadding="0" cellspacing="0" border="0">
+        <tr>
+          ${
+            includeLogo
+              ? `<td width="64" valign="middle" style="padding-right: 16px;">
+                  <div style="width: 56px; height: 56px; background: #ffffff; border-radius: 12px; padding: 6px; text-align: center; box-shadow: 0 4px 12px rgba(0,0,0,0.2);">
+                    <img src="${params.logoSrc}" alt="Inzovate Logo" width="44" height="44" style="display: block; width: 44px; height: 44px; object-fit: contain;" />
+                  </div>
+                </td>`
+              : ""
+          }
+          <td valign="middle">
+            <div style="font-size: 11px; letter-spacing: 1.6px; text-transform: uppercase; color: #7dd3fc; font-weight: 700; margin-bottom: 4px;">
+              Official Offer Dispatch
+            </div>
+            <div style="font-size: 18px; font-weight: 800; letter-spacing: 0.3px; color: #ffffff;">
+              INZOVATE TECHNOLOGIES PRIVATE LIMITED
+            </div>
+            <div style="font-size: 12px; color: #cbd5e1; margin-top: 3px;">
+              “Code the Future with Inzovate.” • Chennai, Tamil Nadu
+            </div>
+          </td>
+        </tr>
+      </table>
+    </div>
+
+    <!-- Main Body -->
+    <div style="padding: 28px;">
+      ${paragraphs}
+
+      ${
+        hasMetaCard
+          ? `<div style="margin: 20px 0; background-color: #f8fafc; border: 1px solid #e2e8f0; border-left: 4px solid #1769FF; border-radius: 10px; padding: 14px 16px;">
+              <div style="font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #1769FF; font-weight: 800; margin-bottom: 8px;">
+                Offer Overview
+              </div>
+              <table width="100%" cellpadding="0" cellspacing="0" border="0">
+                ${metaRows}
+              </table>
+            </div>`
+          : ""
+      }
+
+      ${
+        params.offerFileName
+          ? `<div style="margin-top: 18px; padding: 12px 16px; background-color: #eff6ff; border: 1px dashed #93c5fd; border-radius: 10px; font-size: 13px; color: #1e40af;">
+              <strong>📎 Attached Document:</strong> ${escapeHtml(params.offerFileName)}
+            </div>`
+          : ""
+      }
+    </div>
+
+    <!-- Footer -->
+    <div style="background-color: #f8fafc; border-top: 1px solid #e2e8f0; padding: 16px 28px; text-align: center;">
+      <p style="margin: 0; font-size: 11.5px; color: #64748b;">
+        This is an official communication from <strong>INZOVATE TECHNOLOGIES PRIVATE LIMITED</strong>.
+      </p>
+      <p style="margin: 4px 0 0 0; font-size: 11px; color: #94a3b8;">
+        hr@inzovate-technologies.com • https://hrms.inzovate-technologies.com
+      </p>
+    </div>
+  </div>
+</body>
+</html>`;
+}
