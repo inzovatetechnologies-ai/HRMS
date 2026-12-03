@@ -1,4 +1,4 @@
-import { PDFParse } from "pdf-parse";
+import zlib from "zlib";
 
 export const OFFER_LETTER_ALLOWED_ROLES = ["SUPER_ADMIN", "ADMIN", "HR_MANAGER"];
 
@@ -27,8 +27,73 @@ export interface ResumeAnalysis {
   rawTextPreview: string;
 }
 
+function decodePdfString(raw: string): string {
+  return raw
+    .replace(/\\n/g, "\n")
+    .replace(/\\r/g, "\r")
+    .replace(/\\t/g, "\t")
+    .replace(/\\\(/g, "(")
+    .replace(/\\\)/g, ")")
+    .replace(/\\\\/g, "\\")
+    .replace(/\\([0-7]{1,3})/g, (_, oct) => String.fromCharCode(parseInt(oct, 8)));
+}
+
+function decodeHexString(hex: string): string {
+  const clean = hex.replace(/\s+/g, "");
+  let out = "";
+  // Check for UTF-16BE BOM (FEFF)
+  if (clean.toUpperCase().startsWith("FEFF") && clean.length >= 8) {
+    for (let i = 4; i + 3 < clean.length; i += 4) {
+      const code = parseInt(clean.slice(i, i + 4), 16);
+      if (code >= 32 || code === 10 || code === 13) out += String.fromCharCode(code);
+    }
+    return out;
+  }
+  for (let i = 0; i + 1 < clean.length; i += 2) {
+    const code = parseInt(clean.slice(i, i + 2), 16);
+    if (code >= 32 && code <= 126) out += String.fromCharCode(code);
+  }
+  return out;
+}
+
+function extractTextFromPdfStream(content: string): string {
+  const chunks: string[] = [];
+  // Match BT ... ET text blocks
+  const btBlocks = content.match(/BT[\s\S]*?ET/g) || [content];
+
+  for (const block of btBlocks) {
+    const lineParts: string[] = [];
+    // Match (...) Tj, [...] TJ, <hex> Tj
+    const tokenRegex = /\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*T[jJ']|\[([^\]]+)\]\s*TJ|<([0-9a-fA-F\s]+)>\s*Tj/g;
+    let match: RegExpExecArray | null;
+    while ((match = tokenRegex.exec(block)) !== null) {
+      if (match[1] !== undefined) {
+        lineParts.push(decodePdfString(match[1]));
+      } else if (match[2] !== undefined) {
+        // Array of strings and kerning numbers inside [...] TJ
+        const inner = match[2];
+        const innerRx = /\(([^()\\]*(?:\\.[^()\\]*)*)\)|<([0-9a-fA-F\s]+)>/g;
+        let innerMatch: RegExpExecArray | null;
+        let combined = "";
+        while ((innerMatch = innerRx.exec(inner)) !== null) {
+          if (innerMatch[1] !== undefined) combined += decodePdfString(innerMatch[1]);
+          else if (innerMatch[2] !== undefined) combined += decodeHexString(innerMatch[2]);
+        }
+        if (combined) lineParts.push(combined);
+      } else if (match[3] !== undefined) {
+        lineParts.push(decodeHexString(match[3]));
+      }
+    }
+    if (lineParts.length > 0) {
+      chunks.push(lineParts.join(" "));
+    }
+  }
+
+  return chunks.join("\n");
+}
+
 /**
- * Extract plain text from an uploaded PDF (or TXT) buffer.
+ * Pure Node.js, zero-dependency PDF & TXT text extractor (100% Vercel serverless compatible).
  */
 export async function extractTextFromBuffer(buffer: Buffer, fileName: string): Promise<string> {
   const lower = (fileName || "").toLowerCase();
@@ -36,13 +101,40 @@ export async function extractTextFromBuffer(buffer: Buffer, fileName: string): P
     return buffer.toString("utf8");
   }
 
-  const parser = new PDFParse({ data: buffer });
-  try {
-    const result = await parser.getText();
-    return (result?.text || "").replace(/\r\n/g, "\n").trim();
-  } finally {
-    await parser.destroy().catch(() => {});
+  const rawLatin = buffer.toString("latin1");
+  const extractedSegments: string[] = [];
+
+  // 1. Decompress FlateDecode streams
+  const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+  let match: RegExpExecArray | null;
+  while ((match = streamRegex.exec(rawLatin)) !== null) {
+    const streamBytes = Buffer.from(match[1], "latin1");
+    let decoded = "";
+    try {
+      decoded = zlib.inflateSync(streamBytes).toString("latin1");
+    } catch {
+      try {
+        decoded = zlib.inflateRawSync(streamBytes).toString("latin1");
+      } catch {
+        // Uncompressed or non-flate stream
+        decoded = match[1];
+      }
+    }
+    const text = extractTextFromPdfStream(decoded);
+    if (text.trim()) {
+      extractedSegments.push(text);
+    }
   }
+
+  // 2. Fallback: extract any uncompressed BT..ET blocks directly
+  if (extractedSegments.length === 0) {
+    const directText = extractTextFromPdfStream(rawLatin);
+    if (directText.trim()) {
+      extractedSegments.push(directText);
+    }
+  }
+
+  return extractedSegments.join("\n").replace(/\r\n/g, "\n").trim();
 }
 
 function cleanField(val?: string | null): string {

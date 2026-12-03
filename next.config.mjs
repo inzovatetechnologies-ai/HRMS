@@ -6,7 +6,7 @@ const nextConfig = {
     ignoreDuringBuilds: true,
   },
   experimental: {
-    serverComponentsExternalPackages: ["@prisma/client", "bcryptjs", "pdf-parse"],
+    serverComponentsExternalPackages: ["@prisma/client", "bcryptjs"],
     outputFileTracingIncludes: {
       "/api/**/*": ["./prisma/dev.db"],
       "/**/*": ["./prisma/dev.db"],
