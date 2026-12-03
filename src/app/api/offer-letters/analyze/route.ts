@@ -6,6 +6,7 @@ import {
   canAccessOfferLetters,
   extractTextFromBuffer,
   generateOfferGreetingDraft,
+  OfferType,
 } from "@/lib/offer-letter";
 
 export const dynamic = "force-dynamic";
@@ -66,8 +67,8 @@ export async function POST(req: NextRequest) {
     const department = offerAnalysis?.department || "";
     const joiningDate = offerAnalysis?.joiningDate || "";
     const compensation = offerAnalysis?.compensation || "";
-    const offerType =
-      (templateTypeOverride as "FULL_TIME" | "INTERNSHIP" | "EXECUTIVE" | null) ||
+    const offerType: OfferType =
+      (templateTypeOverride as OfferType | null) ||
       offerAnalysis?.offerType ||
       "FULL_TIME";
 

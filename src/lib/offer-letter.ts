@@ -1,6 +1,18 @@
 import zlib from "zlib";
+import * as XLSX from "xlsx";
 
 export const OFFER_LETTER_ALLOWED_ROLES = ["SUPER_ADMIN", "ADMIN", "HR_MANAGER"];
+
+export type OfferType = "FULL_TIME" | "INTERNSHIP" | "EXECUTIVE" | "COLLEGE_RECRUITING";
+
+export interface CollegeCandidateRow {
+  rowNumber: number;
+  candidateName: string;
+  email: string;
+  college: string;
+  domain: string;
+  joiningDate?: string;
+}
 
 export function canAccessOfferLetters(role?: string | null): boolean {
   if (!role) return false;
@@ -14,7 +26,7 @@ export interface OfferAnalysis {
   department: string;
   joiningDate: string;
   compensation: string;
-  offerType: "FULL_TIME" | "INTERNSHIP" | "EXECUTIVE";
+  offerType: OfferType;
   highlights: string[];
   rawTextPreview: string;
 }
@@ -247,7 +259,9 @@ export function analyzeOfferLetterText(text: string): OfferAnalysis {
   // 7. Offer Type detection
   const lower = normalized.toLowerCase();
   let offerType: OfferAnalysis["offerType"] = "FULL_TIME";
-  if (/\b(intern|internship|stipend|trainee)\b/i.test(lower)) {
+  if (/\b(campus|college|university|2\s*months?\s*training|two\s*months?\s*training|no\s*stipend)\b/i.test(lower)) {
+    offerType = "COLLEGE_RECRUITING";
+  } else if (/\b(intern|internship|stipend|trainee)\b/i.test(lower)) {
     offerType = "INTERNSHIP";
   } else if (/\b(director|vp|vice president|chief|head of|cxo|cmo|cto|ceo)\b/i.test(lower)) {
     offerType = "EXECUTIVE";
@@ -325,22 +339,104 @@ export function analyzeResumeText(text: string): ResumeAnalysis {
 }
 
 /**
+ * Parse an uploaded Excel/CSV sheet of College Recruiting candidates.
+ */
+export function parseCollegeExcelBuffer(buffer: Buffer): CollegeCandidateRow[] {
+  const workbook = XLSX.read(buffer, { type: "buffer" });
+  const firstSheetName = workbook.SheetNames[0];
+  if (!firstSheetName) return [];
+  const sheet = workbook.Sheets[firstSheetName];
+  const rawRows = XLSX.utils.sheet_to_json<Record<string, any>>(sheet, { defval: "" });
+
+  const findCol = (row: Record<string, any>, patterns: RegExp[]): string => {
+    for (const key of Object.keys(row)) {
+      const normalizedKey = key.trim().toLowerCase();
+      if (patterns.some((p) => p.test(normalizedKey))) {
+        const val = row[key];
+        if (val !== undefined && val !== null && String(val).trim() !== "") {
+          return String(val).trim();
+        }
+      }
+    }
+    return "";
+  };
+
+  const candidates: CollegeCandidateRow[] = [];
+  rawRows.forEach((row, index) => {
+    const email = findCol(row, [/^e[\s\-_]?mail/i, /mail[\s\-_]?id/i, /email/i]).toLowerCase();
+    const candidateName = findCol(row, [/^(candidate|student|full)?[\s\-_]?name$/i, /name/i]);
+    const college = findCol(row, [/college/i, /institution/i, /university/i, /campus/i]);
+    const domain = findCol(row, [/domain/i, /role/i, /track/i, /department/i, /designation/i, /stream/i]);
+    const joiningDate = findCol(row, [/joining/i, /doj/i, /start[\s\-_]?date/i]);
+
+    if (email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      candidates.push({
+        rowNumber: index + 2,
+        candidateName: candidateName || email.split("@")[0],
+        email,
+        college: college || "Campus Partner Institution",
+        domain: domain || "Software & Technology",
+        joiningDate: joiningDate || undefined,
+      });
+    }
+  });
+
+  return candidates;
+}
+
+/**
  * Generate a formatted greeting subject & body tailored to the Offer Letter PDF content.
  */
 export function generateOfferGreetingDraft(params: {
   candidateName?: string;
   role?: string;
   department?: string;
+  college?: string;
   joiningDate?: string;
   compensation?: string;
-  offerType?: "FULL_TIME" | "INTERNSHIP" | "EXECUTIVE";
+  offerType?: OfferType;
   senderName?: string;
   senderDesignation?: string;
 }): { subject: string; greetingBody: string } {
   const name = params.candidateName?.trim() || "Candidate";
-  const role = params.role?.trim() || (params.offerType === "INTERNSHIP" ? "Intern" : "Team Member");
+  const role = params.role?.trim() || (params.offerType === "INTERNSHIP" ? "Intern" : params.offerType === "COLLEGE_RECRUITING" ? "Graduate Trainee" : "Team Member");
+  const isCollege = params.offerType === "COLLEGE_RECRUITING";
   const isIntern = params.offerType === "INTERNSHIP";
   const isExec = params.offerType === "EXECUTIVE";
+  const signOffName = params.senderName?.trim() || "HR & Campus Recruitment Team";
+  const signOffRole = params.senderDesignation?.trim() || "INZOVATE TECHNOLOGIES PRIVATE LIMITED";
+
+  if (isCollege) {
+    const collegeName = params.college?.trim();
+    const collegePhrase = collegeName ? ` from ${collegeName}` : "";
+    const subject = `Campus Recruitment Offer Letter – ${role} (2-Month Training Program) | INZOVATE TECHNOLOGIES PRIVATE LIMITED`;
+
+    const greetingBody = `Dear ${name},
+
+Warm greetings from INZOVATE TECHNOLOGIES PRIVATE LIMITED!
+
+Congratulations! Following our Campus Recruitment evaluation${collegePhrase}, we are pleased to extend an official Training-to-Hire Offer to you in the ${role} domain at INZOVATE TECHNOLOGIES PRIVATE LIMITED.
+
+Key Terms & Mandatory Program Guidelines:
+• Role / Domain: ${role}${collegeName ? `\n• Institution / College: ${collegeName}` : ""}
+• Training Duration: 2 Months Mandatory Training Program
+• Stipend / Salary Policy: During this 2-month training period, there will be NO stipend and NO salary provided.
+• Work Mode: Work From Home (Remote)
+• Full-Time Conversion: Upon successful completion of the 2-month training period, your conversion to a Full-Time Employee will be determined strictly based on your performance evaluation.
+• Date of Joining: Your exact Date of Joining and onboarding schedule will be intimated by our HR & Onboarding Team shortly.
+
+Mandatory Approval Requirement:
+Please find your official Offer Letter attached as a PDF document to this email. Kindly note that this offer will ONLY be considered approved and valid once you reply to this email with a duly signed copy of the attached Offer Letter. Offers without a signed return email will not be treated as approved.
+
+We look forward to receiving your signed acceptance and welcoming you to Inzovate Technologies!
+
+Warm regards,
+${signOffName}
+${signOffRole}
+INZOVATE TECHNOLOGIES PRIVATE LIMITED`;
+
+    return { subject, greetingBody };
+  }
 
   const subject = isIntern
     ? `Official Internship Offer Letter – ${role} | INZOVATE TECHNOLOGIES PRIVATE LIMITED`
@@ -364,9 +460,6 @@ export function generateOfferGreetingDraft(params: {
     : isExec
     ? `We are pleased and honored to extend an official Offer of Appointment for the leadership role of ${role} at INZOVATE TECHNOLOGIES PRIVATE LIMITED.`
     : `Congratulations! Following our recent interviews and discussions, we are thrilled to extend an official Offer of Employment to you for the position of ${role} at INZOVATE TECHNOLOGIES PRIVATE LIMITED.`;
-
-  const signOffName = params.senderName?.trim() || "HR & Talent Acquisition Team";
-  const signOffRole = params.senderDesignation?.trim() || "INZOVATE TECHNOLOGIES PRIVATE LIMITED";
 
   const greetingBody = `Dear ${name},
 
@@ -406,10 +499,13 @@ export function buildOfferLetterEmailHtml(params: {
   includeLogo?: boolean;
   offerFileName?: string;
   role?: string;
+  college?: string;
+  offerType?: OfferType;
   joiningDate?: string;
   compensation?: string;
 }): string {
   const includeLogo = params.includeLogo !== false;
+  const isCollege = params.offerType === "COLLEGE_RECRUITING";
   const paragraphs = params.greetingBody
     .split(/\n{2,}/)
     .map((block) => block.trim())
@@ -422,19 +518,36 @@ export function buildOfferLetterEmailHtml(params: {
     )
     .join("");
 
-  const hasMetaCard = Boolean(params.role?.trim() || params.joiningDate?.trim() || params.compensation?.trim());
+  const hasMetaCard = Boolean(
+    isCollege || params.role?.trim() || params.college?.trim() || params.joiningDate?.trim() || params.compensation?.trim()
+  );
   const metaRows = [
     params.role?.trim()
-      ? `<tr><td style="padding: 6px 10px; color: #64748b; font-size: 12.5px; font-weight: 600;">Position</td><td style="padding: 6px 10px; color: #0f172a; font-size: 13px; font-weight: 700;">${escapeHtml(
+      ? `<tr><td style="padding: 6px 10px; color: #64748b; font-size: 12.5px; font-weight: 600;">${isCollege ? "Domain / Track" : "Position"}</td><td style="padding: 6px 10px; color: #0f172a; font-size: 13px; font-weight: 700;">${escapeHtml(
           params.role.trim()
         )}</td></tr>`
       : "",
-    params.joiningDate?.trim()
+    params.college?.trim()
+      ? `<tr><td style="padding: 6px 10px; color: #64748b; font-size: 12.5px; font-weight: 600;">College / Institution</td><td style="padding: 6px 10px; color: #0f172a; font-size: 13px; font-weight: 700;">${escapeHtml(
+          params.college.trim()
+        )}</td></tr>`
+      : "",
+    isCollege
+      ? `<tr><td style="padding: 6px 10px; color: #64748b; font-size: 12.5px; font-weight: 600;">Training &amp; Work Mode</td><td style="padding: 6px 10px; color: #0f172a; font-size: 13px; font-weight: 700;">2 Months Training • Work From Home (Remote)</td></tr>`
+      : "",
+    isCollege
+      ? `<tr><td style="padding: 6px 10px; color: #64748b; font-size: 12.5px; font-weight: 600;">Stipend &amp; Salary</td><td style="padding: 6px 10px; color: #dc2626; font-size: 13px; font-weight: 700;">No Stipend &amp; No Salary during 2-Month Training (Performance-Based Full-Time Conversion)</td></tr>`
+      : "",
+    isCollege
+      ? `<tr><td style="padding: 6px 10px; color: #64748b; font-size: 12.5px; font-weight: 600;">Date of Joining</td><td style="padding: 6px 10px; color: #0f172a; font-size: 13px; font-weight: 700;">${escapeHtml(
+          params.joiningDate?.trim() || "Will be intimated by HR / Onboarding Team"
+        )}</td></tr>`
+      : params.joiningDate?.trim()
       ? `<tr><td style="padding: 6px 10px; color: #64748b; font-size: 12.5px; font-weight: 600;">Joining Date</td><td style="padding: 6px 10px; color: #0f172a; font-size: 13px; font-weight: 700;">${escapeHtml(
           params.joiningDate.trim()
         )}</td></tr>`
       : "",
-    params.compensation?.trim()
+    !isCollege && params.compensation?.trim()
       ? `<tr><td style="padding: 6px 10px; color: #64748b; font-size: 12.5px; font-weight: 600;">Compensation</td><td style="padding: 6px 10px; color: #059669; font-size: 13px; font-weight: 700;">${escapeHtml(
           params.compensation.trim()
         )}</td></tr>`
@@ -518,4 +631,109 @@ export function buildOfferLetterEmailHtml(params: {
   </div>
 </body>
 </html>`;
+}
+
+
+export interface SearchCollectedResult {
+  summary: string;
+  collectedFields: Array<{ label: string; value: string }>;
+  matchingSnippets: string[];
+  suggestedGreetingSnippet?: string;
+}
+
+/**
+ * ChatGPT-style Content Search & Smart Data Collector across Offer Letter PDF, Resume PDF, and Excel rows.
+ */
+export function searchOfferContent(params: {
+  query: string;
+  offerText?: string;
+  resumeText?: string;
+  excelRows?: CollegeCandidateRow[];
+}): SearchCollectedResult {
+  const q = (params.query || "").trim();
+  const qLower = q.toLowerCase();
+  const offerText = params.offerText || "";
+  const resumeText = params.resumeText || "";
+  const excelRows = params.excelRows || [];
+
+  const collectedFields: Array<{ label: string; value: string }> = [];
+  const matchingSnippets: string[] = [];
+
+  const offerAnalysis = offerText ? analyzeOfferLetterText(offerText) : null;
+  const resumeAnalysis = resumeText ? analyzeResumeText(resumeText) : null;
+
+  if (offerAnalysis) {
+    if (offerAnalysis.candidateName) collectedFields.push({ label: "Candidate Name", value: offerAnalysis.candidateName });
+    if (offerAnalysis.role) collectedFields.push({ label: "Role / Domain", value: offerAnalysis.role });
+    if (offerAnalysis.department) collectedFields.push({ label: "Department", value: offerAnalysis.department });
+    if (offerAnalysis.joiningDate) collectedFields.push({ label: "Joining Date", value: offerAnalysis.joiningDate });
+    if (offerAnalysis.compensation) collectedFields.push({ label: "Compensation / Stipend", value: offerAnalysis.compensation });
+    if (offerAnalysis.email) collectedFields.push({ label: "Offer Email", value: offerAnalysis.email });
+  }
+  if (resumeAnalysis) {
+    if (resumeAnalysis.email) collectedFields.push({ label: "Resume Email", value: resumeAnalysis.email });
+    if (resumeAnalysis.phone) collectedFields.push({ label: "Resume Phone", value: resumeAnalysis.phone });
+  }
+
+  // Search lines in Offer + Resume
+  const combinedLines = [
+    ...offerText.split("\n").map((l) => ({ src: "Offer PDF", text: l.trim() })),
+    ...resumeText.split("\n").map((l) => ({ src: "Resume PDF", text: l.trim() })),
+  ].filter((item) => item.text.length > 2);
+
+  const keywords = qLower
+    .split(/[\s,;?]+/)
+    .filter((w) => w.length >= 2 && !["what", "is", "the", "in", "for", "from", "and", "find", "show", "get", "me", "all", "details", "check"].includes(w));
+
+  for (const item of combinedLines) {
+    const lineLower = item.text.toLowerCase();
+    if (keywords.length === 0 || keywords.some((kw) => lineLower.includes(kw))) {
+      if (matchingSnippets.length < 12) {
+        matchingSnippets.push(`[${item.src}] ${item.text}`);
+      }
+    }
+  }
+
+  // Search Excel rows if present
+  if (excelRows.length > 0) {
+    const matchedRows =
+      keywords.length === 0
+        ? excelRows
+        : excelRows.filter((r) =>
+            keywords.some(
+              (kw) =>
+                r.candidateName.toLowerCase().includes(kw) ||
+                r.email.toLowerCase().includes(kw) ||
+                r.college.toLowerCase().includes(kw) ||
+                r.domain.toLowerCase().includes(kw)
+            )
+          );
+
+    collectedFields.push({
+      label: "Excel Candidates Matched",
+      value: `${matchedRows.length} of ${excelRows.length} candidates`,
+    });
+
+    for (const r of matchedRows.slice(0, 8)) {
+      matchingSnippets.push(`[Excel #${r.rowNumber}] ${r.candidateName} (${r.email}) — ${r.college} | ${r.domain}`);
+    }
+  }
+
+  let suggestedGreetingSnippet: string | undefined;
+  if (/college|campus|training|stipend|wfh|work from home|signature|approval/i.test(qLower)) {
+    suggestedGreetingSnippet =
+      "• Training Duration: 2 Months Mandatory Training (Work From Home)\n• Stipend / Salary: No Stipend & No Salary during the 2-month training\n• Conversion: Full-Time Employment based on performance evaluation\n• Date of Joining: Will be intimated by our HR / Onboarding Team\n• Approval: Offer is valid ONLY upon receiving your signed copy via return email.";
+  }
+
+  const summary =
+    matchingSnippets.length > 0 || collectedFields.length > 0
+      ? `Found ${collectedFields.length} structured data points and ${matchingSnippets.length} matching lines for "${q || "All Content"}".`
+      : `No direct matches found for "${q}". Try uploading an Offer Letter PDF, Resume PDF, or College Excel sheet first, or search keywords like "stipend", "role", "date", or a college name.`;
+
+  return {
+    summary,
+    collectedFields,
+    matchingSnippets,
+    suggestedGreetingSnippet,
+  };
 }

@@ -4,7 +4,7 @@ import path from "path";
 import { verifyToken } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { EmailAttachment, sendEmail } from "@/lib/email";
-import { buildOfferLetterEmailHtml, canAccessOfferLetters } from "@/lib/offer-letter";
+import { buildOfferLetterEmailHtml, canAccessOfferLetters, OfferType } from "@/lib/offer-letter";
 
 export const dynamic = "force-dynamic";
 
@@ -75,6 +75,8 @@ export async function POST(req: NextRequest) {
 
     const candidateName = ((formData.get("candidateName") as string) || "").trim();
     const role = ((formData.get("role") as string) || "").trim();
+    const college = ((formData.get("college") as string) || "").trim();
+    const offerType = ((formData.get("offerType") as string) || "FULL_TIME") as OfferType;
     const joiningDate = ((formData.get("joiningDate") as string) || "").trim();
     const compensation = ((formData.get("compensation") as string) || "").trim();
 
@@ -147,6 +149,8 @@ export async function POST(req: NextRequest) {
       includeLogo,
       offerFileName: offerPdf.name,
       role,
+      college,
+      offerType,
       joiningDate,
       compensation,
     });
